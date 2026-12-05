@@ -1,4 +1,5 @@
 from pathlib import Path
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -19,8 +20,21 @@ except ImportError:
 
 
 # ==============================================================================
-# 1. PAGE CONFIG & CLEAN STYLING
+# 1. PAGE CONFIG, IEEE TYPOGRAPHY & CLEAN STYLING
 # ==============================================================================
+
+IEEE_SERIF_STACK = [
+    "Times New Roman",
+    "Liberation Serif",
+    "Nimbus Roman",
+    "STIX Two Text",
+    "DejaVu Serif",
+    "Georgia",
+    "serif",
+]
+
+mpl.rcParams["font.family"] = "serif"
+mpl.rcParams["font.serif"] = IEEE_SERIF_STACK
 
 st.set_page_config(
     page_title="HelioShield | Bengaluru Urban Heat Intelligence",
@@ -30,6 +44,12 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+        html, body, [class*="css"], .stApp, .stMarkdown, .stText,
+        [data-testid="stSidebar"], [data-testid="stMetricValue"],
+        [data-testid="stMetricLabel"], button, input, select, textarea,
+        .stTabs [data-baseweb="tab"] {
+            font-family: "Times New Roman", "Liberation Serif", "Nimbus Roman", "STIX Two Text", Georgia, serif !important;
+        }
         .block-container {
             padding-top: 2.2rem;
             padding-bottom: 2rem;
