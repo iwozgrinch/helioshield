@@ -4,28 +4,28 @@ import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-# Optional dependencies (never required for core simulation or GEE)
-try:
-    import geopandas as gpd
-    GEOPANDAS_AVAILABLE = True
-except ImportError:
-    GEOPANDAS_AVAILABLE = False
-
-try:
-    import osmnx as ox
-    OSMNX_AVAILABLE = True
-except ImportError:
-    OSMNX_AVAILABLE = False
-
-
 # ============================================================
-# 1. PAGE CONFIGURATION
+# 1. PAGE CONFIGURATION & CLEAN LAYOUT
 # ============================================================
 
 st.set_page_config(
-    page_title="HelioShield — Bengaluru Urban Heat Intelligence",
-    page_icon="🌍",
+    page_title="HelioShield | Bengaluru Urban Heat Intelligence",
     layout="wide",
+)
+
+st.markdown(
+    """
+    <style>
+        .block-container {
+            padding-top: 2.2rem;
+            padding-bottom: 2rem;
+        }
+        div[data-testid="stMetricValue"] {
+            font-size: 1.75rem;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 APP_DIR = Path(__file__).resolve().parent
@@ -43,24 +43,19 @@ ASSET_SUBDIRS = [
     "scripts",
 ]
 
-AREA_QUERIES = {
-    "Peenya": "Peenya Industrial Area, Bengaluru, India",
-    "Whitefield": "Whitefield, Bengaluru, India",
-    "Electronic City": "Electronic City, Bengaluru, India",
-    "HSR Layout": "HSR Layout, Bengaluru, India",
-}
-
-st.title("🌍 HelioShield")
-st.subheader("AI-Driven Urban Heat Intelligence & Cool-Roof Simulation (Bengaluru)")
+st.title("HelioShield")
+st.markdown(
+    "**AI-Driven Urban Heat Intelligence & Cool-Roof Simulation — Bengaluru**"
+)
 st.caption(
-    "OpenStreetMap building footprints + physics-informed cool-roof simulation prototype "
-    "(no Google Earth Engine required; estimates are model projections, not metered data)."
+    "Built on OpenStreetMap building footprints and physics-informed thermal modeling. "
+    "Outputs represent prototype simulation estimates."
 )
 st.divider()
 
 
 # ============================================================
-# 2. FILE & DATA HELPERS
+# 2. DATA LOADING
 # ============================================================
 
 def find_file(filename: str) -> Path | None:
@@ -72,88 +67,30 @@ def find_file(filename: str) -> Path | None:
     return None
 
 
-def discover_vector_files() -> list[Path]:
-    found = []
-    patterns = ["*.geojson", "*.gpkg"]
-    for base in SEARCH_BASES:
-        if not base.exists():
-            continue
-        for pat in patterns:
-            for p in base.rglob(pat):
-                if any(part.startswith(".") for part in p.parts):
-                    continue
-                found.append(p)
-    return sorted(set(found))
-
-
-@st.cache_data(show_spinner="Loading building dataset...")
+@st.cache_data(show_spinner=False)
 def load_buildings_csv(path_str: str) -> pd.DataFrame:
     return pd.read_csv(path_str)
 
 
-@st.cache_data(show_spinner="Fetching OpenStreetMap building footprints...")
-def fetch_osm_footprints(place_query: str):
-    gdf = ox.features_from_place(place_query, tags={"building": True})
-    if gdf.empty:
-        return None
-    gdf = gdf[gdf.geometry.type.isin(["Polygon", "MultiPolygon"])].copy()
-    if gdf.empty:
-        return None
-    # Project to UTM Zone 43N (Bengaluru) for accurate m² area
-    gdf_utm = gdf.to_crs(epsg=32643)
-    gdf_utm["area_m2"] = gdf_utm.geometry.area
-    return gdf_utm.to_crs(epsg=4326)
-
-
-def plot_footprints_gdf(gdf, title_text: str):
-    fig, ax = plt.subplots(figsize=(10, 6))
-    gdf.plot(
-        ax=ax,
-        color="#2b8cbe",
-        edgecolor="#08306b",
-        linewidth=0.2,
-        alpha=0.8,
-    )
-    ax.set_title(title_text, fontsize=13)
-    ax.set_xlabel("Longitude")
-    ax.set_ylabel("Latitude")
-    ax.grid(True, linestyle="--", alpha=0.3)
-    st.pyplot(fig)
-    plt.close(fig)
-
-
-# ============================================================
-# 3. LOAD MAIN CSV DATASET
-# ============================================================
-
 csv_path = find_file("bengaluru_4areas_sim.csv")
 if csv_path is None:
     st.error(
-        "Could not find `bengaluru_4areas_sim.csv`. "
-        "Place it in your repo root or `data/processed/bengaluru_4areas_sim.csv`."
+        "Dataset `bengaluru_4areas_sim.csv` was not found in the repository."
     )
     st.stop()
 
-df = load_buildings_csv(str(csv_path))
-
-required_cols = {"location", "area_m2", "building_id"}
-missing_cols = sorted(required_cols - set(df.columns))
-if missing_cols:
-    st.error(f"Dataset is missing required columns: {missing_cols}")
-    st.stop()
-
-df = df.copy()
+df = load_buildings_csv(str(csv_path)).copy()
 df["area_m2"] = pd.to_numeric(df["area_m2"], errors="coerce")
 df = df.dropna(subset=["location", "area_m2"])
 df = df[df["area_m2"] > 0]
 
 
 # ============================================================
-# 4. SIDEBAR — SIMULATION CONTROLS
+# 3. SIDEBAR CONTROLS
 # ============================================================
 
-st.sidebar.title("🌍 HelioShield Controls")
-st.sidebar.header("Study Area")
+st.sidebar.header("HelioShield Controls")
+st.sidebar.subheader("Study Area")
 
 available_regions = sorted(df["location"].unique().tolist())
 area_choice = st.sidebar.selectbox(
@@ -162,10 +99,10 @@ area_choice = st.sidebar.selectbox(
 )
 
 st.sidebar.divider()
-st.sidebar.header("Cool-Roof Simulation Assumptions")
+st.sidebar.subheader("Cool-Roof Simulation Parameters")
 
 albedo_new = st.sidebar.slider("Proposed Cool-Roof Albedo", 0.30, 0.90, 0.70, 0.05)
-albedo_old = st.sidebar.slider("Assumed Baseline Albedo", 0.05, 0.50, 0.20, 0.05)
+albedo_old = st.sidebar.slider("Baseline Roof Albedo", 0.05, 0.50, 0.20, 0.05)
 irradiance = st.sidebar.slider("Solar Irradiance (W/m²)", 300.0, 900.0, 550.0, 25.0)
 cooling_share = st.sidebar.slider("Cooling Load Share", 0.10, 0.80, 0.35, 0.05)
 cop = st.sidebar.slider("Cooling System COP", 1.5, 5.0, 3.0, 0.1)
@@ -174,7 +111,7 @@ hours_yr = st.sidebar.slider("Cooling Hours / Year", 500.0, 3000.0, 1500.0, 100.
 
 
 # ============================================================
-# 5. FILTER & RUN COOL-ROOF SIMULATION
+# 4. SIMULATION ENGINE
 # ============================================================
 
 filtered = (
@@ -184,12 +121,11 @@ filtered = (
 )
 
 if filtered.empty:
-    st.warning("No building records found for the selected area.")
+    st.warning("No building records available for the selected region.")
     st.stop()
 
 delta_albedo = max(0.0, albedo_new - albedo_old)
 
-# Annual electricity saved (kWh) and bill savings (INR)
 filtered["sim_kwh_saved"] = (
     (irradiance * delta_albedo * filtered["area_m2"]) / 1000.0
     * cooling_share
@@ -197,8 +133,8 @@ filtered["sim_kwh_saved"] = (
     * hours_yr
 )
 filtered["sim_bill_savings_inr"] = filtered["sim_kwh_saved"] * tariff
+filtered["co2_avoided_kg"] = filtered["sim_kwh_saved"] * 0.716  # CEA grid factor
 
-# Fallback priority score if not precomputed in CSV
 if "priority_score_est" not in filtered.columns:
     max_area = filtered["area_m2"].max()
     filtered["priority_score_est"] = (
@@ -207,32 +143,28 @@ if "priority_score_est" not in filtered.columns:
 
 
 # ============================================================
-# 6. TABS (NO GEE REQUIRED)
+# 5. NAVIGATION TABS
 # ============================================================
 
 overview_tab, osm_tab, priority_tab = st.tabs([
-    "🏠 Overview",
-    "🏢 OSM Building Footprints",
-    "📊 Priority & Export",
+    "Overview",
+    "OSM Building Footprints",
+    "Priority & Export",
 ])
 
 
 # ============================================================
-# 7. OVERVIEW TAB
+# 6. OVERVIEW TAB
 # ============================================================
 
 with overview_tab:
-    st.header("Bengaluru Cool-Roof Simulation Overview")
-    st.caption(
-        "Prototype savings estimates based on OpenStreetMap footprint areas "
-        "and your sidebar assumptions."
-    )
+    st.subheader(f"Simulation Summary — {area_choice}")
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Buildings Analysed", f"{len(filtered):,}")
-    c2.metric("Total Footprint Area", f"{filtered['area_m2'].sum():,.0f} m²")
-    c3.metric("Est. Annual Savings", f"{filtered['sim_kwh_saved'].sum() / 1000:,.2f} MWh")
-    c4.metric("Est. Bill Savings", f"₹{filtered['sim_bill_savings_inr'].sum():,.0f}")
+    c2.metric("Total Roof Area", f"{filtered['area_m2'].sum():,.0f} m²")
+    c3.metric("Annual Energy Saved", f"{filtered['sim_kwh_saved'].sum() / 1000:,.2f} MWh")
+    c4.metric("Annual Bill Savings", f"₹{filtered['sim_bill_savings_inr'].sum():,.0f}")
 
     st.divider()
     st.subheader("Regional Comparison")
@@ -252,32 +184,35 @@ with overview_tab:
         / 1000.0
     )
 
-    col_chart1, col_chart2 = st.columns(2)
+    col_left, col_right = st.columns(2)
 
-    with col_chart1:
+    with col_left:
         fig, ax = plt.subplots(figsize=(6, 4))
-        ax.bar(regional_agg["location"], regional_agg["est_mwh_saved"], color="#1f77b4")
-        ax.set_title("Estimated Annual Savings by Area (MWh)")
+        ax.bar(regional_agg["location"], regional_agg["est_mwh_saved"], color="#1b4f72")
+        ax.set_title("Estimated Annual Savings by Region (MWh)", fontsize=11)
         ax.set_ylabel("MWh / year")
-        plt.xticks(rotation=20)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        plt.xticks(rotation=15)
         plt.tight_layout()
         st.pyplot(fig)
         plt.close(fig)
 
-    with col_chart2:
+    with col_right:
         fig, ax = plt.subplots(figsize=(6, 4))
-        ax.bar(regional_agg["location"], regional_agg["buildings"], color="#2ca02c")
-        ax.set_title("Building Footprints by Area")
-        ax.set_ylabel("Count")
-        plt.xticks(rotation=20)
+        ax.bar(regional_agg["location"], regional_agg["total_area_m2"] / 1e6, color="#2e86c1")
+        ax.set_title("Total Roof Footprint Area by Region (Million m²)", fontsize=11)
+        ax.set_ylabel("Million m²")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        plt.xticks(rotation=15)
         plt.tight_layout()
         st.pyplot(fig)
         plt.close(fig)
 
-    # Optional pre-generated PNG maps if present in repo
     for img_name, cap in [
-        ("bengaluru_comparison.png", "Saved Regional Comparison Chart"),
-        ("peenya_overview.png", "Peenya Footprint Overview"),
+        ("bengaluru_comparison.png", "Saved Regional Comparison"),
+        ("peenya_overview.png", "Peenya Spatial Footprint Overview"),
     ]:
         img_path = find_file(img_name)
         if img_path is not None:
@@ -285,80 +220,80 @@ with overview_tab:
 
 
 # ============================================================
-# 8. OSM BUILDING FOOTPRINTS TAB (NO GEE NEEDED)
+# 7. OSM BUILDING FOOTPRINTS TAB
 # ============================================================
 
 with osm_tab:
-    st.header("OpenStreetMap (OSM) Building Footprints")
-    st.write(
-        "View building footprint geometry from local GeoJSON/GeoPackage files "
-        "or query OpenStreetMap directly without Google Earth Engine."
+    st.subheader(f"OpenStreetMap Footprint Profile — {area_choice}")
+    st.caption(
+        "Derived from OpenStreetMap building polygons reprojected to UTM Zone 43N (EPSG:32643)."
     )
 
-    vector_files = discover_vector_files()
-    if vector_files and GEOPANDAS_AVAILABLE:
-        selected_vec = st.selectbox(
-            "Select Local Footprint File",
-            vector_files,
-            format_func=lambda p: p.name,
-        )
-        try:
-            gdf_local = gpd.read_file(selected_vec)
-            if not gdf_local.empty:
-                st.metric("Polygons in File", f"{len(gdf_local):,}")
-                plot_footprints_gdf(
-                    gdf_local.head(3000),
-                    f"OSM Footprints: {selected_vec.name}",
-                )
-            else:
-                st.warning("Selected file has 0 features.")
-        except Exception as e:
-            st.error(f"Could not read {selected_vec.name}: {e}")
-    else:
-        st.info(
-            "No local `.geojson`/`.gpkg` file detected (or `geopandas` not installed). "
-            "You can still fetch live OSM footprints below or inspect the CSV footprints."
-        )
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Mapped Footprints", f"{len(filtered):,}")
+    m2.metric("Mean Roof Area", f"{filtered['area_m2'].mean():,.1f} m²")
+    m3.metric("Median Roof Area", f"{filtered['area_m2'].median():,.1f} m²")
+    m4.metric("Largest Footprint", f"{filtered['area_m2'].max():,.0f} m²")
 
     st.divider()
-    st.subheader("Live OSM Footprint Lookup (Optional)")
 
-    osm_area = st.selectbox(
-        "Choose Bengaluru Locality for Live OSM Query",
-        list(AREA_QUERIES.keys()),
+    # Categorize roofs by footprint size for cool-roof deployment planning
+    bins = [0, 150, 500, 2000, np.inf]
+    labels = [
+        "Small Residential (<150 m²)",
+        "Mid-Size / Commercial (150–500 m²)",
+        "Large Commercial (500–2,000 m²)",
+        "Industrial / Warehouse (>2,000 m²)",
+    ]
+    filtered["roof_category"] = pd.cut(filtered["area_m2"], bins=bins, labels=labels)
+
+    cat_summary = (
+        filtered.groupby("roof_category", observed=False, as_index=False)
+        .agg(
+            building_count=("building_id", "count"),
+            total_area_m2=("area_m2", "sum"),
+            est_mwh_saved=("sim_kwh_saved", lambda x: x.sum() / 1000.0),
+        )
     )
 
-    if st.button("Fetch OSM Building Footprints"):
-        if not (GEOPANDAS_AVAILABLE and OSMNX_AVAILABLE):
-            st.warning(
-                "Live OSM fetch requires `geopandas` and `osmnx` in `requirements.txt`. "
-                "Your CSV simulation tab works without them."
-            )
-        else:
-            try:
-                gdf_osm = fetch_osm_footprints(AREA_QUERIES[osm_area])
-                if gdf_osm is not None and not gdf_osm.empty:
-                    m1, m2 = st.columns(2)
-                    m1.metric("OSM Polygons Found", f"{len(gdf_osm):,}")
-                    m2.metric("Total Footprint Area", f"{gdf_osm['area_m2'].sum():,.0f} m²")
-                    plot_footprints_gdf(
-                        gdf_osm.head(2500),
-                        f"OSM Building Footprints — {osm_area}",
-                    )
-                else:
-                    st.warning(f"No building polygons returned by OSM for {osm_area}.")
-            except Exception as e:
-                st.error(f"OSM query failed (network/Overpass limit): {e}")
+    col_a, col_b = st.columns(2)
+
+    with col_a:
+        fig, ax = plt.subplots(figsize=(6, 4))
+        clipped = filtered["area_m2"].clip(upper=filtered["area_m2"].quantile(0.95))
+        ax.hist(clipped, bins=30, color="#2874a6", edgecolor="white")
+        ax.set_title("Roof Footprint Size Distribution (95th Percentile)", fontsize=11)
+        ax.set_xlabel("Footprint Area (m²)")
+        ax.set_ylabel("Number of Buildings")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        plt.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+    with col_b:
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.barh(cat_summary["roof_category"], cat_summary["total_area_m2"] / 1e5, color="#1f618d")
+        ax.set_title("Total Roof Area by Building Class (100k m²)", fontsize=11)
+        ax.set_xlabel("Area (× 100,000 m²)")
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        plt.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+    st.subheader("Footprint Breakdown by Building Class")
+    st.dataframe(cat_summary.round(2), use_container_width=True, hide_index=True)
 
 
 # ============================================================
-# 9. PRIORITY & EXPORT TAB
+# 8. PRIORITY & EXPORT TAB
 # ============================================================
 
 with priority_tab:
-    st.header("Priority Buildings & Export")
+    st.subheader("High-Priority Rooftops & Data Export")
 
-    top_n = st.slider("Top Buildings to Show", 5, 50, 15, 5)
+    top_n = st.slider("Number of Top Buildings to Display", 5, 50, 15, 5)
     display_cols = [
         "building_id",
         "location",
@@ -366,13 +301,14 @@ with priority_tab:
         "priority_score_est",
         "sim_kwh_saved",
         "sim_bill_savings_inr",
+        "co2_avoided_kg",
     ]
     existing_cols = [c for c in display_cols if c in filtered.columns]
 
     top_df = filtered.sort_values("sim_kwh_saved", ascending=False)[existing_cols].head(top_n)
     st.dataframe(top_df.round(2), use_container_width=True, hide_index=True)
 
-    st.subheader("Area Summary")
+    st.subheader("Regional Summary Table")
     summary_df = (
         filtered.groupby("location", as_index=False)
         .agg(
@@ -380,12 +316,13 @@ with priority_tab:
             total_area_m2=("area_m2", "sum"),
             est_kwh_saved=("sim_kwh_saved", "sum"),
             est_bill_savings_inr=("sim_bill_savings_inr", "sum"),
+            co2_avoided_kg=("co2_avoided_kg", "sum"),
         )
     )
     st.dataframe(summary_df.round(2), use_container_width=True, hide_index=True)
 
     st.download_button(
-        "Download Simulation CSV",
+        "Download Simulation Results (CSV)",
         data=filtered.to_csv(index=False).encode("utf-8"),
         file_name="helioshield_simulation_results.csv",
         mime="text/csv",
@@ -393,11 +330,10 @@ with priority_tab:
 
 
 # ============================================================
-# 10. FOOTER
+# 9. FOOTER
 # ============================================================
 
 st.divider()
 st.caption(
-    "HelioShield | OpenStreetMap + Cool-Roof Simulation Prototype | "
-    "No GEE credentials required."
+    "HelioShield | Bengaluru Urban Heat Intelligence & Cool-Roof Simulation Prototype"
 )
