@@ -1,24 +1,21 @@
-
 import streamlit as st
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-
 from pathlib import Path
 
-# Optional geospatial dependencies
-try:
-    import rasterio
-    from rasterio.enums import Resampling
-    RASTERIO_AVAILABLE = True
-except ImportError:
-    RASTERIO_AVAILABLE = False
-
+# Optional dependencies (never required for core simulation or GEE)
 try:
     import geopandas as gpd
     GEOPANDAS_AVAILABLE = True
 except ImportError:
     GEOPANDAS_AVAILABLE = False
+
+try:
+    import osmnx as ox
+    OSMNX_AVAILABLE = True
+except ImportError:
+    OSMNX_AVAILABLE = False
 
 
 # ============================================================
@@ -28,441 +25,156 @@ except ImportError:
 st.set_page_config(
     page_title="HelioShield — Bengaluru Urban Heat Intelligence",
     page_icon="🌍",
-    layout="wide"
+    layout="wide",
 )
 
-PROJECT_DIR = Path(__file__).resolve().parent
+APP_DIR = Path(__file__).resolve().parent
+REPO_ROOT = APP_DIR.parent if APP_DIR.name == "scripts" else APP_DIR
+
+SEARCH_BASES = [APP_DIR, REPO_ROOT]
+ASSET_SUBDIRS = [
+    "",
+    "data",
+    "data/processed",
+    "data/raw",
+    "outputs",
+    "outputs/maps",
+    "outputs/reports",
+    "scripts",
+]
+
+AREA_QUERIES = {
+    "Peenya": "Peenya Industrial Area, Bengaluru, India",
+    "Whitefield": "Whitefield, Bengaluru, India",
+    "Electronic City": "Electronic City, Bengaluru, India",
+    "HSR Layout": "HSR Layout, Bengaluru, India",
+}
 
 st.title("🌍 HelioShield")
-st.subheader("AI-Driven Urban Heat Intelligence & Cool-Roof Simulation")
-
+st.subheader("AI-Driven Urban Heat Intelligence & Cool-Roof Simulation (Bengaluru)")
 st.caption(
-    "Bengaluru urban heat analysis using OpenStreetMap building "
-    "footprints, satellite-derived indicators where available, "
-    "and prototype cool-roof simulation estimates."
+    "OpenStreetMap building footprints + physics-informed cool-roof simulation prototype "
+    "(no Google Earth Engine required; estimates are model projections, not metered data)."
 )
-
 st.divider()
 
 
 # ============================================================
-# 2. DATASET LOCATIONS
+# 2. FILE & DATA HELPERS
 # ============================================================
 
-CSV_FILE = PROJECT_DIR / "bengaluru_4areas_sim.csv"
-
-DATA_DIRS = [
-    PROJECT_DIR / "data",
-    PROJECT_DIR / "data" / "processed",
-    PROJECT_DIR / "data" / "satellite",
-    PROJECT_DIR / "data" / "raw",
-    PROJECT_DIR / "outputs",
-    PROJECT_DIR / "outputs" / "rasters",
-    PROJECT_DIR / "outputs" / "maps",
-]
-
-REGIONS = [
-    "Peenya",
-    "Whitefield",
-    "Electronic City",
-    "HSR Layout"
-]
+def find_file(filename: str) -> Path | None:
+    for base in SEARCH_BASES:
+        for sub in ASSET_SUBDIRS:
+            candidate = (base / sub / filename) if sub else (base / filename)
+            if candidate.exists() and candidate.is_file():
+                return candidate
+    return None
 
 
-# ============================================================
-# 3. DATASET DISCOVERY
-# ============================================================
-
-def discover_rasters(index_type):
-
-    """
-    Find existing satellite GeoTIFF files.
-    Does not generate or fabricate satellite data.
-    """
-
-    keywords = {
-        "NDVI": ["ndvi"],
-        "NDBI": ["ndbi"],
-        "LST": [
-            "lst",
-            "land_surface_temperature",
-            "land-surface-temperature"
-        ]
-    }
-
-    matches = []
-
-    for directory in DATA_DIRS:
-
-        if not directory.exists():
+def discover_vector_files() -> list[Path]:
+    found = []
+    patterns = ["*.geojson", "*.gpkg"]
+    for base in SEARCH_BASES:
+        if not base.exists():
             continue
-
-        for extension in ["*.tif", "*.tiff"]:
-
-            for file in directory.rglob(extension):
-
-                filename = file.stem.lower()
-
-                if any(
-                    keyword in filename
-                    for keyword in keywords[index_type]
-                ):
-                    matches.append(file)
-
-    return sorted(set(matches))
-
-
-def discover_geojson():
-
-    """
-    Find existing OSM/building footprint GeoJSON files.
-    """
-
-    matches = []
-
-    for directory in DATA_DIRS:
-
-        if not directory.exists():
-            continue
-
-        for file in directory.rglob("*.geojson"):
-
-            filename = file.stem.lower()
-
-            if any(
-                keyword in filename
-                for keyword in ["building", "osm", "footprint"]
-            ):
-                matches.append(file)
-
-    return sorted(set(matches))
-
-
-# ============================================================
-# 4. SATELLITE RASTER VISUALISATION
-# ============================================================
-
-def display_satellite_raster(file_path, index_type):
-
-    """
-    Display an existing satellite-derived GeoTIFF.
-    Pixel values are read directly from the source raster.
-    """
-
-    if not RASTERIO_AVAILABLE:
-
-        st.error(
-            "Rasterio is not installed. "
-            "Install it using: pip install rasterio"
-        )
-        return
-
-    color_maps = {
-        "NDVI": "RdYlGn",
-        "NDBI": "YlOrBr",
-        "LST": "inferno"
-    }
-
-    titles = {
-        "NDVI": "Normalized Difference Vegetation Index",
-        "NDBI": "Normalized Difference Built-up Index",
-        "LST": "Land Surface Temperature"
-    }
-
-    try:
-
-        with rasterio.open(file_path) as src:
-
-            height = min(src.height, 1200)
-            width = min(src.width, 1200)
-
-            image = src.read(
-                1,
-                out_shape=(height, width),
-                masked=True,
-                resampling=Resampling.nearest
-            )
-
-            image = np.ma.masked_invalid(image)
-
-            valid_values = image.compressed()
-
-            if len(valid_values) == 0:
-
-                st.warning("The selected raster contains no valid pixels.")
-                return
-
-            low, high = np.percentile(
-                valid_values,
-                [2, 98]
-            )
-
-            if low == high:
-                low = float(np.min(valid_values))
-                high = float(np.max(valid_values)) + 1e-9
-
-            fig, ax = plt.subplots(figsize=(11, 7))
-
-            raster_plot = ax.imshow(
-                image,
-                cmap=color_maps[index_type],
-                vmin=low,
-                vmax=high
-            )
-
-            ax.set_title(titles[index_type], fontsize=15)
-            ax.set_xlabel("Raster columns")
-            ax.set_ylabel("Raster rows")
-
-            fig.colorbar(
-                raster_plot,
-                ax=ax,
-                label="Stored raster pixel values"
-            )
-
-            st.pyplot(fig)
-            plt.close(fig)
-
-            # Actual raster metadata
-            col1, col2, col3 = st.columns(3)
-
-            col1.metric(
-                "Raster Width",
-                f"{src.width:,} pixels"
-            )
-
-            col2.metric(
-                "Raster Height",
-                f"{src.height:,} pixels"
-            )
-
-            col3.metric(
-                "Valid Pixels",
-                f"{len(valid_values):,}"
-            )
-
-            st.markdown("**Raster metadata**")
-
-            st.write({
-                "File": file_path.name,
-                "Coordinate Reference System": str(src.crs),
-                "Resolution": str(src.res),
-                "Bounds": str(src.bounds),
-                "NoData Value": src.nodata,
-                "Band Count": src.count
-            })
-
-            st.markdown("**Pixel statistics**")
-
-            stat1, stat2, stat3 = st.columns(3)
-
-            stat1.metric(
-                "Minimum",
-                f"{np.min(valid_values):.4f}"
-            )
-
-            stat2.metric(
-                "Mean",
-                f"{np.mean(valid_values):.4f}"
-            )
-
-            stat3.metric(
-                "Maximum",
-                f"{np.max(valid_values):.4f}"
-            )
-
-            st.caption(
-                "Statistics represent stored raster values. "
-                "Any scale factors, offsets or physical units must "
-                "be verified against the original processing metadata."
-            )
-
-    except Exception as error:
-
-        st.error(
-            f"Unable to display raster {file_path.name}: {error}"
-        )
-
-
-# ============================================================
-# 5. OSM BUILDING FOOTPRINT VISUALISATION
-# ============================================================
-
-def display_osm_map(file_path):
-
-    """
-    Display an existing OSM-derived building footprint GeoJSON.
-    """
-
-    if not GEOPANDAS_AVAILABLE:
-
-        st.warning(
-            "GeoPandas is not installed. "
-            "Install it using: pip install geopandas"
-        )
-        return
-
-    try:
-
-        buildings = gpd.read_file(file_path)
-
-        if buildings.empty:
-
-            st.warning("The GeoJSON contains no building features.")
-            return
-
-        st.markdown("### OpenStreetMap Building Footprints")
-
-        col1, col2 = st.columns(2)
-
-        col1.metric(
-            "Building Features",
-            f"{len(buildings):,}"
-        )
-
-        col2.metric(
-            "Coordinate System",
-            str(buildings.crs)
-        )
-
-        # Display spatial distribution
-        fig, ax = plt.subplots(figsize=(11, 8))
-
-        buildings.plot(
-            ax=ax,
-            color="steelblue",
-            edgecolor="black",
-            linewidth=0.12,
-            alpha=0.75
-        )
-
-        ax.set_title(
-            "OSM Building Footprint Distribution",
-            fontsize=15
-        )
-
-        ax.set_axis_off()
-
-        st.pyplot(fig)
-        plt.close(fig)
-
-        st.caption(
-            f"Source: {file_path.name}. "
-            "This map displays the supplied building geometry."
-        )
-
-        with st.expander("View building attribute sample"):
-
-            st.dataframe(
-                buildings.drop(
-                    columns="geometry",
-                    errors="ignore"
-                ).head(20),
-                use_container_width=True
-            )
-
-    except Exception as error:
-
-        st.error(
-            f"Unable to display GeoJSON: {error}"
-        )
-
-
-# ============================================================
-# 6. LOAD EXISTING MAIN DATASET
-# ============================================================
-
-if not CSV_FILE.exists():
-
-    st.error(
-        "Could not find bengaluru_4areas_sim.csv "
-        "in the repository root."
+        for pat in patterns:
+            for p in base.rglob(pat):
+                if any(part.startswith(".") for part in p.parts):
+                    continue
+                found.append(p)
+    return sorted(set(found))
+
+
+@st.cache_data(show_spinner="Loading building dataset...")
+def load_buildings_csv(path_str: str) -> pd.DataFrame:
+    return pd.read_csv(path_str)
+
+
+@st.cache_data(show_spinner="Fetching OpenStreetMap building footprints...")
+def fetch_osm_footprints(place_query: str):
+    gdf = ox.features_from_place(place_query, tags={"building": True})
+    if gdf.empty:
+        return None
+    gdf = gdf[gdf.geometry.type.isin(["Polygon", "MultiPolygon"])].copy()
+    if gdf.empty:
+        return None
+    # Project to UTM Zone 43N (Bengaluru) for accurate m² area
+    gdf_utm = gdf.to_crs(epsg=32643)
+    gdf_utm["area_m2"] = gdf_utm.geometry.area
+    return gdf_utm.to_crs(epsg=4326)
+
+
+def plot_footprints_gdf(gdf, title_text: str):
+    fig, ax = plt.subplots(figsize=(10, 6))
+    gdf.plot(
+        ax=ax,
+        color="#2b8cbe",
+        edgecolor="#08306b",
+        linewidth=0.2,
+        alpha=0.8,
     )
+    ax.set_title(title_text, fontsize=13)
+    ax.set_xlabel("Longitude")
+    ax.set_ylabel("Latitude")
+    ax.grid(True, linestyle="--", alpha=0.3)
+    st.pyplot(fig)
+    plt.close(fig)
 
+
+# ============================================================
+# 3. LOAD MAIN CSV DATASET
+# ============================================================
+
+csv_path = find_file("bengaluru_4areas_sim.csv")
+if csv_path is None:
+    st.error(
+        "Could not find `bengaluru_4areas_sim.csv`. "
+        "Place it in your repo root or `data/processed/bengaluru_4areas_sim.csv`."
+    )
     st.stop()
 
-df = pd.read_csv(CSV_FILE)
+df = load_buildings_csv(str(csv_path))
 
-required_columns = [
-    "location",
-    "area_m2",
-    "building_id"
-]
-
-missing_columns = [
-    column
-    for column in required_columns
-    if column not in df.columns
-]
-
-if missing_columns:
-
-    st.error(
-        f"Main dataset is missing required columns: {missing_columns}"
-    )
-
+required_cols = {"location", "area_m2", "building_id"}
+missing_cols = sorted(required_cols - set(df.columns))
+if missing_cols:
+    st.error(f"Dataset is missing required columns: {missing_cols}")
     st.stop()
+
+df = df.copy()
+df["area_m2"] = pd.to_numeric(df["area_m2"], errors="coerce")
+df = df.dropna(subset=["location", "area_m2"])
+df = df[df["area_m2"] > 0]
 
 
 # ============================================================
-# 7. SIDEBAR — SIMULATION CONTROLS
+# 4. SIDEBAR — SIMULATION CONTROLS
 # ============================================================
 
 st.sidebar.title("🌍 HelioShield Controls")
-
 st.sidebar.header("Study Area")
 
-available_regions = sorted(
-    df["location"].dropna().unique().tolist()
-)
-
+available_regions = sorted(df["location"].unique().tolist())
 area_choice = st.sidebar.selectbox(
     "Select Bengaluru Region",
-    ["All Areas"] + available_regions
+    ["All Areas"] + available_regions,
 )
 
 st.sidebar.divider()
-
 st.sidebar.header("Cool-Roof Simulation Assumptions")
 
-albedo_new = st.sidebar.slider(
-    "Proposed Cool-Roof Albedo",
-    0.30, 0.90, 0.70, 0.05
-)
-
-albedo_old = st.sidebar.slider(
-    "Assumed Baseline Albedo",
-    0.05, 0.50, 0.20, 0.05
-)
-
-irradiance = st.sidebar.slider(
-    "Solar Irradiance (W/m²)",
-    300.0, 900.0, 550.0, 25.0
-)
-
-cooling_share = st.sidebar.slider(
-    "Cooling Load Share",
-    0.10, 0.80, 0.35, 0.05
-)
-
-cop = st.sidebar.slider(
-    "Cooling System COP",
-    1.5, 5.0, 3.0, 0.1
-)
-
-tariff = st.sidebar.slider(
-    "Electricity Tariff (INR/kWh)",
-    4.0, 14.0, 8.0, 0.5
-)
-
-hours_yr = st.sidebar.slider(
-    "Cooling Hours / Year",
-    500.0, 3000.0, 1500.0, 100.0
-)
+albedo_new = st.sidebar.slider("Proposed Cool-Roof Albedo", 0.30, 0.90, 0.70, 0.05)
+albedo_old = st.sidebar.slider("Assumed Baseline Albedo", 0.05, 0.50, 0.20, 0.05)
+irradiance = st.sidebar.slider("Solar Irradiance (W/m²)", 300.0, 900.0, 550.0, 25.0)
+cooling_share = st.sidebar.slider("Cooling Load Share", 0.10, 0.80, 0.35, 0.05)
+cop = st.sidebar.slider("Cooling System COP", 1.5, 5.0, 3.0, 0.1)
+tariff = st.sidebar.slider("Electricity Tariff (INR/kWh)", 4.0, 14.0, 8.0, 0.5)
+hours_yr = st.sidebar.slider("Cooling Hours / Year", 500.0, 3000.0, 1500.0, 100.0)
 
 
 # ============================================================
-# 8. FILTER DATA
+# 5. FILTER & RUN COOL-ROOF SIMULATION
 # ============================================================
 
 filtered = (
@@ -472,405 +184,220 @@ filtered = (
 )
 
 if filtered.empty:
-
-    st.warning("No buildings found for this study area.")
+    st.warning("No building records found for the selected area.")
     st.stop()
 
+delta_albedo = max(0.0, albedo_new - albedo_old)
 
-# ============================================================
-# 9. EXISTING COOL-ROOF SIMULATION
-# ============================================================
-
-delta_albedo = max(
-    0.0,
-    albedo_new - albedo_old
-)
-
+# Annual electricity saved (kWh) and bill savings (INR)
 filtered["sim_kwh_saved"] = (
-    (
-        irradiance
-        * delta_albedo
-        * filtered["area_m2"]
-    ) / 1000.0
+    (irradiance * delta_albedo * filtered["area_m2"]) / 1000.0
     * cooling_share
     / cop
     * hours_yr
 )
+filtered["sim_bill_savings_inr"] = filtered["sim_kwh_saved"] * tariff
 
-filtered["sim_bill_savings_inr"] = (
-    filtered["sim_kwh_saved"] * tariff
-)
+# Fallback priority score if not precomputed in CSV
+if "priority_score_est" not in filtered.columns:
+    max_area = filtered["area_m2"].max()
+    filtered["priority_score_est"] = (
+        filtered["area_m2"] / max_area if max_area > 0 else 0.0
+    )
 
 
 # ============================================================
-# 10. DASHBOARD NAVIGATION
+# 6. TABS (NO GEE REQUIRED)
 # ============================================================
 
-overview_tab, satellite_tab, osm_tab, priority_tab = st.tabs([
+overview_tab, osm_tab, priority_tab = st.tabs([
     "🏠 Overview",
-    "🛰️ Satellite Intelligence",
-    "🏢 Building Footprints",
-    "📊 Priority Analysis"
+    "🏢 OSM Building Footprints",
+    "📊 Priority & Export",
 ])
 
 
 # ============================================================
-# 11. OVERVIEW TAB
+# 7. OVERVIEW TAB
 # ============================================================
 
 with overview_tab:
-
     st.header("Bengaluru Cool-Roof Simulation Overview")
-
     st.caption(
-        "Results below are prototype estimates based on the "
-        "selected simulation assumptions."
+        "Prototype savings estimates based on OpenStreetMap footprint areas "
+        "and your sidebar assumptions."
     )
 
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric(
-        "Buildings Analysed",
-        f"{len(filtered):,}"
-    )
-
-    col2.metric(
-        "Total Footprint Area",
-        f"{filtered['area_m2'].sum():,.0f} m²"
-    )
-
-    col3.metric(
-        "Estimated Annual Savings",
-        f"{filtered['sim_kwh_saved'].sum()/1000:,.2f} MWh"
-    )
-
-    col4.metric(
-        "Estimated Financial Savings",
-        f"₹{filtered['sim_bill_savings_inr'].sum():,.0f}"
-    )
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Buildings Analysed", f"{len(filtered):,}")
+    c2.metric("Total Footprint Area", f"{filtered['area_m2'].sum():,.0f} m²")
+    c3.metric("Est. Annual Savings", f"{filtered['sim_kwh_saved'].sum() / 1000:,.2f} MWh")
+    c4.metric("Est. Bill Savings", f"₹{filtered['sim_bill_savings_inr'].sum():,.0f}")
 
     st.divider()
-
     st.subheader("Regional Comparison")
 
-    comparison_file = PROJECT_DIR / "bengaluru_comparison.png"
-
-    if comparison_file.exists():
-
-        st.image(
-            str(comparison_file),
-            caption="Estimated Annual Electricity Saved by Study Area (Prototype)",
-            use_container_width=True
-        )
-
-    else:
-
-        st.info("bengaluru_comparison.png is not available.")
-
-    peenya_file = PROJECT_DIR / "peenya_overview.png"
-
-    if peenya_file.exists():
-
-        st.image(
-            str(peenya_file),
-            caption="Peenya Building Footprints and Area Distribution",
-            use_container_width=True
-        )
-
-    else:
-
-        st.info("peenya_overview.png is not available.")
-
-    st.divider()
-
-    st.subheader("Simulation Assumptions")
-
-    st.write({
-        "Proposed Albedo": albedo_new,
-        "Baseline Albedo": albedo_old,
-        "Solar Irradiance": irradiance,
-        "Cooling Load Share": cooling_share,
-        "Cooling System COP": cop,
-        "Electricity Tariff": tariff,
-        "Cooling Hours Per Year": hours_yr
-    })
-
-
-# ============================================================
-# 12. SATELLITE INTELLIGENCE TAB
-# ============================================================
-
-with satellite_tab:
-
-    st.header("Satellite-Based Urban Heat Intelligence")
-
-    st.markdown(
-        """
-        Explore available satellite-derived indicators for Bengaluru.
-
-        The following layers are displayed only when their corresponding
-        processed raster datasets are present in the repository.
-        """
-    )
-
-    st.info(
-        "Satellite layers are separate from the cool-roof simulation. "
-        "Their presence does not imply that the simulation directly "
-        "uses their pixel values."
-    )
-
-    ndvi_tab, ndbi_tab, lst_tab = st.tabs([
-        "🌱 NDVI",
-        "🏙️ NDBI",
-        "🌡️ Land Surface Temperature"
-    ])
-
-    # --------------------------------------------------------
-    # NDVI
-    # --------------------------------------------------------
-
-    with ndvi_tab:
-
-        st.subheader("Normalized Difference Vegetation Index")
-
-        st.write(
-            "NDVI is used to examine vegetation distribution "
-            "and vegetation-related spatial patterns."
-        )
-
-        ndvi_files = discover_rasters("NDVI")
-
-        if ndvi_files:
-
-            selected_ndvi = st.selectbox(
-                "Select NDVI Raster",
-                ndvi_files,
-                format_func=lambda x: x.name,
-                key="ndvi_select"
-            )
-
-            display_satellite_raster(
-                selected_ndvi,
-                "NDVI"
-            )
-
-        else:
-
-            st.warning(
-                "No NDVI GeoTIFF found. Export the original "
-                "NDVI output from your GEE processing workflow "
-                "and place it in data/satellite/ or outputs/rasters/."
-            )
-
-    # --------------------------------------------------------
-    # NDBI
-    # --------------------------------------------------------
-
-    with ndbi_tab:
-
-        st.subheader("Normalized Difference Built-up Index")
-
-        st.write(
-            "NDBI helps examine built-up surface patterns "
-            "using satellite-derived spectral information."
-        )
-
-        ndbi_files = discover_rasters("NDBI")
-
-        if ndbi_files:
-
-            selected_ndbi = st.selectbox(
-                "Select NDBI Raster",
-                ndbi_files,
-                format_func=lambda x: x.name,
-                key="ndbi_select"
-            )
-
-            display_satellite_raster(
-                selected_ndbi,
-                "NDBI"
-            )
-
-        else:
-
-            st.warning(
-                "No NDBI GeoTIFF found. Export the original "
-                "NDBI output from your GEE processing workflow "
-                "and place it in data/satellite/ or outputs/rasters/."
-            )
-
-    # --------------------------------------------------------
-    # LST
-    # --------------------------------------------------------
-
-    with lst_tab:
-
-        st.subheader("Land Surface Temperature")
-
-        st.write(
-            "Explore available Landsat-derived land surface "
-            "temperature rasters."
-        )
-
-        lst_files = discover_rasters("LST")
-
-        if lst_files:
-
-            selected_lst = st.selectbox(
-                "Select LST Raster",
-                lst_files,
-                format_func=lambda x: x.name,
-                key="lst_select"
-            )
-
-            display_satellite_raster(
-                selected_lst,
-                "LST"
-            )
-
-        else:
-
-            st.warning(
-                "No LST GeoTIFF found. Export the processed "
-                "Landsat LST raster from your existing workflow."
-            )
-
-
-# ============================================================
-# 13. OSM BUILDING FOOTPRINT TAB
-# ============================================================
-
-with osm_tab:
-
-    st.header("OpenStreetMap Building Footprint Intelligence")
-
-    st.write(
-        "Explore available building geometry datasets "
-        "extracted from OpenStreetMap."
-    )
-
-    geojson_files = discover_geojson()
-
-    if geojson_files:
-
-        selected_geojson = st.selectbox(
-            "Select Building Footprint Dataset",
-            geojson_files,
-            format_func=lambda x: x.name
-        )
-
-        display_osm_map(selected_geojson)
-
-    else:
-
-        st.warning(
-            "No building footprint GeoJSON files were found. "
-            "The existing CSV building dataset remains available "
-            "in the Overview and Priority Analysis tabs."
-        )
-
-
-# ============================================================
-# 14. PRIORITY ANALYSIS TAB
-# ============================================================
-
-with priority_tab:
-
-    st.header("Building-Level Priority Analysis")
-
-    st.caption(
-        "This section displays the existing prototype building "
-        "priority data and cool-roof simulation estimates."
-    )
-
-    if "priority_score_est" in filtered.columns:
-
-        st.metric(
-            "Mean Estimated Priority Score",
-            f"{filtered['priority_score_est'].mean():.3f}"
-        )
-
-    else:
-
-        st.info(
-            "priority_score_est is not present in the main CSV."
-        )
-
-    top_n = st.slider(
-        "Number of Buildings to Display",
-        5,
-        50,
-        10,
-        5
-    )
-
-    sort_column = "sim_kwh_saved"
-
-    priority_columns = [
-        "building_id",
-        "location",
-        "area_m2",
-        "sim_kwh_saved",
-        "sim_bill_savings_inr"
-    ]
-
-    if "priority_score_est" in filtered.columns:
-
-        priority_columns.append("priority_score_est")
-
-    st.subheader("Top Buildings by Estimated Savings")
-
-    st.dataframe(
-        filtered.sort_values(
-            sort_column,
-            ascending=False
-        )[priority_columns].head(top_n).round(2),
-        use_container_width=True,
-        hide_index=True
-    )
-
-    st.divider()
-
-    st.subheader("Regional Building Statistics")
-
-    regional_summary = (
-        filtered.groupby("location")
+    regional_agg = (
+        df.groupby("location", as_index=False)
         .agg(
             buildings=("building_id", "count"),
             total_area_m2=("area_m2", "sum"),
-            estimated_kwh_saved=("sim_kwh_saved", "sum"),
-            estimated_savings_inr=("sim_bill_savings_inr", "sum")
         )
-        .reset_index()
+    )
+    regional_agg["est_mwh_saved"] = (
+        (irradiance * delta_albedo * regional_agg["total_area_m2"]) / 1000.0
+        * cooling_share
+        / cop
+        * hours_yr
+        / 1000.0
     )
 
-    st.dataframe(
-        regional_summary.round(2),
-        use_container_width=True,
-        hide_index=True
+    col_chart1, col_chart2 = st.columns(2)
+
+    with col_chart1:
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.bar(regional_agg["location"], regional_agg["est_mwh_saved"], color="#1f77b4")
+        ax.set_title("Estimated Annual Savings by Area (MWh)")
+        ax.set_ylabel("MWh / year")
+        plt.xticks(rotation=20)
+        plt.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+    with col_chart2:
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.bar(regional_agg["location"], regional_agg["buildings"], color="#2ca02c")
+        ax.set_title("Building Footprints by Area")
+        ax.set_ylabel("Count")
+        plt.xticks(rotation=20)
+        plt.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+    # Optional pre-generated PNG maps if present in repo
+    for img_name, cap in [
+        ("bengaluru_comparison.png", "Saved Regional Comparison Chart"),
+        ("peenya_overview.png", "Peenya Footprint Overview"),
+    ]:
+        img_path = find_file(img_name)
+        if img_path is not None:
+            st.image(str(img_path), caption=cap, use_container_width=True)
+
+
+# ============================================================
+# 8. OSM BUILDING FOOTPRINTS TAB (NO GEE NEEDED)
+# ============================================================
+
+with osm_tab:
+    st.header("OpenStreetMap (OSM) Building Footprints")
+    st.write(
+        "View building footprint geometry from local GeoJSON/GeoPackage files "
+        "or query OpenStreetMap directly without Google Earth Engine."
     )
+
+    vector_files = discover_vector_files()
+    if vector_files and GEOPANDAS_AVAILABLE:
+        selected_vec = st.selectbox(
+            "Select Local Footprint File",
+            vector_files,
+            format_func=lambda p: p.name,
+        )
+        try:
+            gdf_local = gpd.read_file(selected_vec)
+            if not gdf_local.empty:
+                st.metric("Polygons in File", f"{len(gdf_local):,}")
+                plot_footprints_gdf(
+                    gdf_local.head(3000),
+                    f"OSM Footprints: {selected_vec.name}",
+                )
+            else:
+                st.warning("Selected file has 0 features.")
+        except Exception as e:
+            st.error(f"Could not read {selected_vec.name}: {e}")
+    else:
+        st.info(
+            "No local `.geojson`/`.gpkg` file detected (or `geopandas` not installed). "
+            "You can still fetch live OSM footprints below or inspect the CSV footprints."
+        )
+
+    st.divider()
+    st.subheader("Live OSM Footprint Lookup (Optional)")
+
+    osm_area = st.selectbox(
+        "Choose Bengaluru Locality for Live OSM Query",
+        list(AREA_QUERIES.keys()),
+    )
+
+    if st.button("Fetch OSM Building Footprints"):
+        if not (GEOPANDAS_AVAILABLE and OSMNX_AVAILABLE):
+            st.warning(
+                "Live OSM fetch requires `geopandas` and `osmnx` in `requirements.txt`. "
+                "Your CSV simulation tab works without them."
+            )
+        else:
+            try:
+                gdf_osm = fetch_osm_footprints(AREA_QUERIES[osm_area])
+                if gdf_osm is not None and not gdf_osm.empty:
+                    m1, m2 = st.columns(2)
+                    m1.metric("OSM Polygons Found", f"{len(gdf_osm):,}")
+                    m2.metric("Total Footprint Area", f"{gdf_osm['area_m2'].sum():,.0f} m²")
+                    plot_footprints_gdf(
+                        gdf_osm.head(2500),
+                        f"OSM Building Footprints — {osm_area}",
+                    )
+                else:
+                    st.warning(f"No building polygons returned by OSM for {osm_area}.")
+            except Exception as e:
+                st.error(f"OSM query failed (network/Overpass limit): {e}")
+
+
+# ============================================================
+# 9. PRIORITY & EXPORT TAB
+# ============================================================
+
+with priority_tab:
+    st.header("Priority Buildings & Export")
+
+    top_n = st.slider("Top Buildings to Show", 5, 50, 15, 5)
+    display_cols = [
+        "building_id",
+        "location",
+        "area_m2",
+        "priority_score_est",
+        "sim_kwh_saved",
+        "sim_bill_savings_inr",
+    ]
+    existing_cols = [c for c in display_cols if c in filtered.columns]
+
+    top_df = filtered.sort_values("sim_kwh_saved", ascending=False)[existing_cols].head(top_n)
+    st.dataframe(top_df.round(2), use_container_width=True, hide_index=True)
+
+    st.subheader("Area Summary")
+    summary_df = (
+        filtered.groupby("location", as_index=False)
+        .agg(
+            buildings=("building_id", "count"),
+            total_area_m2=("area_m2", "sum"),
+            est_kwh_saved=("sim_kwh_saved", "sum"),
+            est_bill_savings_inr=("sim_bill_savings_inr", "sum"),
+        )
+    )
+    st.dataframe(summary_df.round(2), use_container_width=True, hide_index=True)
 
     st.download_button(
-        "Download Simulation Results CSV",
+        "Download Simulation CSV",
         data=filtered.to_csv(index=False).encode("utf-8"),
         file_name="helioshield_simulation_results.csv",
-        mime="text/csv"
+        mime="text/csv",
     )
 
 
 # ============================================================
-# 15. FOOTER
+# 10. FOOTER
 # ============================================================
 
 st.divider()
-
 st.caption(
-    "HelioShield | Bengaluru Urban Heat Intelligence Project | "
-    "Cool-Roof Simulation Prototype"
-)
-
-st.caption(
-    "Satellite-derived outputs are displayed from available "
-    "preprocessed datasets. Electricity and financial savings "
-    "are model estimates, not measured outcomes."
+    "HelioShield | OpenStreetMap + Cool-Roof Simulation Prototype | "
+    "No GEE credentials required."
 )
