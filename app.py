@@ -75,10 +75,6 @@ st.markdown(
             font-weight: 600 !important;
         }}
 
-        [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * {{
-            font-size: 0.96rem !important;
-        }}
-
         .block-container {{
             padding-top: 2.2rem;
             padding-bottom: 2rem;
@@ -126,62 +122,3 @@ st.divider()
 def find_asset(filename: str) -> Path | None:
     for base in SEARCH_BASES:
         for sub in ASSET_SUBDIRS:
-            candidate = (base / sub / filename) if sub else (base / filename)
-            if candidate.exists() and candidate.is_file():
-                return candidate
-    return None
-
-
-def discover_files(extensions: tuple[str, ...]) -> list[Path]:
-    matches = []
-    for base in SEARCH_BASES:
-        if not base.exists():
-            continue
-        for ext in extensions:
-            for p in base.rglob(f"*{ext}"):
-                if any(part.startswith(".") for part in p.parts):
-                    continue
-                if p.is_file():
-                    matches.append(p)
-    return sorted(set(matches))
-
-
-@st.cache_data(show_spinner=False)
-def load_sim_csv(path_str: str) -> pd.DataFrame:
-    return pd.read_csv(path_str)
-
-
-def build_footprint_grid(sub_df: pd.DataFrame, value_col: str, grid_size: int = 18) -> np.ndarray:
-    """
-    Create a deterministic 2D grid profile from ordered building records when
-    raw satellite rasters are not yet exported into the repository.
-    """
-    vals = pd.to_numeric(sub_df[value_col], errors="coerce").dropna().to_numpy()
-    if vals.size == 0:
-        return np.zeros((grid_size, grid_size))
-
-    target_len = grid_size * grid_size
-    if vals.size >= target_len:
-        idx = np.linspace(0, vals.size - 1, target_len).astype(int)
-        sampled = vals[idx]
-    else:
-        sampled = np.resize(vals, target_len)
-
-    return sampled.reshape((grid_size, grid_size))
-
-
-def render_raster_or_proxy(
-    raster_key: str,
-    title: str,
-    description: str,
-    keywords: list[str],
-    cmap: str,
-    proxy_metric_col: str,
-    proxy_cbar_label: str,
-    grid_bins: int,
-) -> None:
-    st.subheader(title)
-    st.caption(description)
-
-    all_tifs = discover_files((".tif", ".tiff"))
-    matched = [
